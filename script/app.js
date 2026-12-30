@@ -40,6 +40,9 @@ let mqttConnected = false;
 let mqttLastState = null;
 let esp32Online = false;
 let ultimoEstadoAlarme = false;
+let leiturasCriticasConsecutivas = 0;
+let leiturasSemAlarmeConsecutivas = 0;
+const LEITURAS_PARA_CONFIRMAR_ALARME = 2;
 let estadoBotaoAlarmeAtivo = false;
 let alarmeSilenciado = false;
 let pedidoSilenciarAlarme = false;
@@ -203,23 +206,70 @@ function avaliarEstadoParametro(val, min, max, critL, critH) {
   return 'normal';
 }
 
+function analisarAlarmes(ph, ec, temp) {
+  const sensoresInvalidos = [];
+  const phValido = Number.isFinite(ph) && ph >= 0 && ph <= 14;
+  const ecValido = Number.isFinite(ec) && ec >= 0 && ec <= 20;
+  const tempValida = Number.isFinite(temp) && temp >= -50 && temp <= 100;
+
+  if (!phValido) sensoresInvalidos.push('pH');
+  if (!ecValido) sensoresInvalidos.push('EC');
+  if (!tempValida) sensoresInvalidos.push('temperatura');
+
+  const estados = {
+    ph: phValido ? avaliarEstadoParametro(ph, SP.ph_min, SP.ph_max, SP.ph_crit_l, SP.ph_crit_h) : 'invalido',
+    ec: ecValido ? avaliarEstadoParametro(ec, SP.ec_min, SP.ec_max, SP.ec_crit_l, SP.ec_crit_h) : 'invalido',
+    temp: tempValida ? avaliarEstadoParametro(temp, 18, SP.t_max, 0, SP.t_crit) : 'invalido'
+  };
+  const critico = estados.ph === 'critico' || estados.ec === 'critico' || estados.temp === 'critico';
+  const atencao = estados.ph === 'atencao' || estados.ec === 'atencao' || estados.temp === 'atencao';
+
+  return {
+    sensoresInvalidos,
+    estados,
+    candidatoCritico: critico,
+    nivel: sensoresInvalidos.length ? 'sensor' : critico ? 'critico' : atencao ? 'atencao' : 'normal'
+  };
+}
+
+function confirmarAlarmeCritico(candidatoCritico) {
+  if (candidatoCritico) {
+    leiturasCriticasConsecutivas += 1;
+    leiturasSemAlarmeConsecutivas = 0;
+  } else {
+    leiturasSemAlarmeConsecutivas += 1;
+    leiturasCriticasConsecutivas = 0;
+  }
+
+  if (!ultimoEstadoAlarme && leiturasCriticasConsecutivas >= LEITURAS_PARA_CONFIRMAR_ALARME) {
+    ultimoEstadoAlarme = true;
+  } else if (ultimoEstadoAlarme && leiturasSemAlarmeConsecutivas >= LEITURAS_PARA_CONFIRMAR_ALARME) {
+    ultimoEstadoAlarme = false;
+  }
+
+  return ultimoEstadoAlarme;
+}
+
 function actualizarTudo(ph, ec, temp, ts, alarmeESP32 = null, alarmeSilenciadoESP32 = null) {
-  const clPH   = avaliarEstadoParametro(ph, SP.ph_min, SP.ph_max, SP.ph_crit_l, SP.ph_crit_h);
-  const clEC   = avaliarEstadoParametro(ec, SP.ec_min, SP.ec_max, SP.ec_crit_l, SP.ec_crit_h);
-  const clTemp = avaliarEstadoParametro(temp, 18, SP.t_max, 0, SP.t_crit);
+  const analiseAlarme = analisarAlarmes(ph, ec, temp);
+  const clPH = analiseAlarme.estados.ph;
+  const clEC = analiseAlarme.estados.ec;
+  const clTemp = analiseAlarme.estados.temp;
   const bombaLigada = typeof estadoBombaESP32 === 'boolean' ? estadoBombaESP32 : verificarHorarioBomba();
 
-  const critico = clPH === 'critico' || clEC === 'critico' || clTemp === 'critico';
+  const alarmeAnteriorConfirmado = ultimoEstadoAlarme;
+  const critico = confirmarAlarmeCritico(analiseAlarme.candidatoCritico);
   const bannerEl = document.getElementById('banner-alerta');
   sincronizarEstadoBotaoAlarme(
-    typeof alarmeESP32 === 'boolean' ? alarmeESP32 : critico,
+    critico,
     alarmeSilenciadoESP32
   );
   if (bannerEl) {
-    if (critico && !ultimoEstadoAlarme) {
+    if (critico && !alarmeAnteriorConfirmado) {
       bannerEl.classList.remove('silenciado');
     }
     bannerEl.style.display = critico ? 'flex' : 'none';
+    bannerEl.textContent = 'ALERTA CRÍTICO ACTIVO — Verificar sistema imediatamente!';
   }
 
   const hora = ts ? new Date(ts).toLocaleTimeString('pt') : new Date().toLocaleTimeString('pt');
@@ -228,26 +278,27 @@ function actualizarTudo(ph, ec, temp, ts, alarmeESP32 = null, alarmeSilenciadoES
   if (stUlt) stUlt.textContent = hora;
   if (stReg) stReg.textContent = totalRegistos;
 
-  actualizarHomeMonitorizacao(ph, ec, temp, critico, bombaLigada);
+  actualizarHomeMonitorizacao(ph, ec, temp, critico, bombaLigada, analiseAlarme);
 
   const entrada = {
     ts: ts || Date.now(), tipo: 'leitura', ph, ec, temp, ph_est: clPH, ec_est: clEC,
     alarme: critico,
-    estado: critico ? 'critico' : (clPH === 'atencao' || clEC === 'atencao' || clTemp === 'atencao' ? 'atencao' : 'normal'),
-    descricao: critico ? 'Leitura crítica registada' : 'Leitura normal registada'
+    estado: critico ? 'critico' : analiseAlarme.nivel,
+    descricao: critico ? 'Alarme crítico confirmado' :
+      analiseAlarme.sensoresInvalidos.length ? `Sensor inválido: ${analiseAlarme.sensoresInvalidos.join(', ')}` :
+      analiseAlarme.nivel === 'atencao' ? 'Parâmetro fora do intervalo recomendado' : 'Leitura normal'
   };
   historico.push(entrada);
   historicoSistema.push(entrada);
   historicoSistema.sort((a, b) => a.ts - b.ts);
   filtrarHistorico(false);
 
-  if (critico !== ultimoEstadoAlarme) {
+  if (critico !== alarmeAnteriorConfirmado) {
     registrarEvento('alarme', {
       ts: entrada.ts, ph, ec, temp, alarme: true,
       estado: critico ? 'critico' : 'normal',
       descricao: critico ? 'Alarme activo: parâmetros fora dos limites seguros.' : 'Alarme resolvido.'
     });
-    ultimoEstadoAlarme = critico;
   }
 
   const bombaEstado = bombaLigada ? 'ligada' : 'desligada';
@@ -287,7 +338,7 @@ function actualizarLeituraRealESP32(datos, ts = Date.now()) {
   return true;
 }
 
-function actualizarHomeMonitorizacao(ph, ec, temp, critico, bombaLigada) {
+function actualizarHomeMonitorizacao(ph, ec, temp, critico, bombaLigada, analiseAlarme = null) {
   const estacao = document.getElementById('estacao-atual');
   const modo = document.getElementById('modo-estacao');
   const janela = document.getElementById('janela-estacao');
@@ -312,9 +363,12 @@ function actualizarHomeMonitorizacao(ph, ec, temp, critico, bombaLigada) {
   const homeTemp = document.getElementById('home-temp-estado');
 
   if (homeBomba) homeBomba.textContent = bombaLigada ? 'Ligada' : 'Desligada';
-  const phEstado = ph < SP.ph_min || ph > SP.ph_max ? 'Instável' : 'Estável';
-  const ecEstado = ec < SP.ec_min || ec > SP.ec_max ? 'Instável' : 'Estável';
-  const tempEstado = temp < 18 || temp > SP.t_max ? 'Instável' : 'Estável';
+  const phEstado = analiseAlarme?.sensoresInvalidos.includes('pH') ? 'Sensor inválido' :
+    ph < SP.ph_min || ph > SP.ph_max ? 'Instável' : 'Estável';
+  const ecEstado = analiseAlarme?.sensoresInvalidos.includes('EC') ? 'Sensor inválido' :
+    ec < SP.ec_min || ec > SP.ec_max ? 'Instável' : 'Estável';
+  const tempEstado = analiseAlarme?.sensoresInvalidos.includes('temperatura') ? 'Sensor inválido' :
+    temp < 18 || temp > SP.t_max ? 'Instável' : 'Estável';
 
   if (homePH) homePH.textContent = `${phEstado} · ${ph.toFixed(2)} pH`;
   if (homeEC) homeEC.textContent = `${ecEstado} · ${ec.toFixed(2)} mS/cm`;
@@ -342,12 +396,19 @@ function actualizarHomeMonitorizacao(ph, ec, temp, critico, bombaLigada) {
   }
 
   const alarmas = [];
-  if (ph < SP.ph_min || ph > SP.ph_max) alarmas.push({ tipo: 'warn', icon: 'warning', txt: `pH fora do intervalo recomendado (${ph.toFixed(2)})` });
-  if (ph < SP.ph_crit_l || ph > SP.ph_crit_h) alarmas.push({ tipo: 'alert', icon: 'notification_important', txt: `pH crítico — leitura ${ph.toFixed(2)}` });
-  if (ec < SP.ec_min || ec > SP.ec_max) alarmas.push({ tipo: 'warn', icon: 'warning', txt: `EC fora do intervalo recomendado (${ec.toFixed(2)} mS/cm)` });
-  if (ec < SP.ec_crit_l || ec > SP.ec_crit_h) alarmas.push({ tipo: 'alert', icon: 'notification_important', txt: `EC crítica — leitura ${ec.toFixed(2)} mS/cm` });
-  if (temp > SP.t_max) alarmas.push({ tipo: 'warn', icon: 'warning', txt: `Temperatura elevada (${temp.toFixed(1)}°C)` });
-  if (temp >= SP.t_crit) alarmas.push({ tipo: 'alert', icon: 'notification_important', txt: `Temperatura crítica (${temp.toFixed(1)}°C)` });
+  if (analiseAlarme?.sensoresInvalidos.length) {
+    alarmas.push({
+      tipo: 'warn',
+      icon: 'sensors_off',
+      txt: `Leitura inválida de ${analiseAlarme.sensoresInvalidos.join(', ')} — verificar sensor.`
+    });
+  }
+  if (analiseAlarme?.estados.ph === 'atencao') alarmas.push({ tipo: 'warn', icon: 'warning', txt: `pH fora do intervalo recomendado (${ph.toFixed(2)})` });
+  if (analiseAlarme?.estados.ph === 'critico') alarmas.push({ tipo: 'alert', icon: 'notification_important', txt: `pH crítico — leitura ${ph.toFixed(2)} (${critico ? 'alarme activo' : 'a confirmar'})` });
+  if (analiseAlarme?.estados.ec === 'atencao') alarmas.push({ tipo: 'warn', icon: 'warning', txt: `EC fora do intervalo recomendado (${ec.toFixed(2)} mS/cm)` });
+  if (analiseAlarme?.estados.ec === 'critico') alarmas.push({ tipo: 'alert', icon: 'notification_important', txt: `EC crítica — leitura ${ec.toFixed(2)} mS/cm (${critico ? 'alarme activo' : 'a confirmar'})` });
+  if (analiseAlarme?.estados.temp === 'atencao') alarmas.push({ tipo: 'warn', icon: 'warning', txt: `Temperatura elevada (${temp.toFixed(1)}°C)` });
+  if (analiseAlarme?.estados.temp === 'critico') alarmas.push({ tipo: 'alert', icon: 'notification_important', txt: `Temperatura crítica (${temp.toFixed(1)}°C)` });
   if (!alarmas.length && !critico) alarmas.push({ tipo: 'ok', icon: 'check_circle', txt: 'Sistema em condições normais.' });
 
   if (listaAlarmes) {
@@ -360,8 +421,12 @@ function actualizarHomeMonitorizacao(ph, ec, temp, critico, bombaLigada) {
   }
 
   if (statusAlarmes) {
-    statusAlarmes.textContent = alarmas.some(a => a.tipo === 'alert') ? 'Alerta' : alarmas.some(a => a.tipo === 'warn') ? 'Atenção' : 'Sem alarmes';
-    statusAlarmes.classList.toggle('danger', alarmas.some(a => a.tipo === 'alert'));
+    const confirmado = critico;
+    statusAlarmes.textContent = confirmado ? 'Alerta confirmado' :
+      analiseAlarme?.sensoresInvalidos.length ? 'Sensor inválido' :
+      alarmas.some(a => a.tipo === 'alert') ? 'A confirmar' :
+      alarmas.some(a => a.tipo === 'warn') ? 'Atenção' : 'Sem alarmes';
+    statusAlarmes.classList.toggle('danger', confirmado);
   }
 }
 

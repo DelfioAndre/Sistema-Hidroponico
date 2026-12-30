@@ -720,14 +720,34 @@ void controlarEC(float ec) {
 // ── VERIFICAÇÃO DE ALARMES CRÍTICOS ──────────────────────────────────────────
 void verificarAlarmes(float ph, float ec, float temp) {
   static bool alarmeAnterior = false;
-  bool critico = (ph   < PH_CRIT_L || ph   > PH_CRIT_H ||
-                  ec   < EC_CRIT_L || ec   > EC_CRIT_H ||
-                  temp > T_CRIT);
-  alarmeActivo = critico;
-  if (!critico) alarmeSilenciado = false;
-   digitalWrite(PIN_LED_ALARM, (critico && !alarmeSilenciado) ? HIGH : LOW);
+  static uint8_t leiturasCriticasConsecutivas = 0;
+  static uint8_t leiturasSemAlarmeConsecutivas = 0;
+  const uint8_t leiturasParaConfirmar = 2;
+  bool phValido = ph >= 0.0 && ph <= 14.0;
+  bool ecValida = ec >= 0.0 && ec <= 20.0;
+  bool tempValida = temp >= -50.0 && temp <= 100.0;
+  bool candidatoCritico = (phValido && (ph < PH_CRIT_L || ph > PH_CRIT_H)) ||
+                          (ecValida && (ec < EC_CRIT_L || ec > EC_CRIT_H)) ||
+                          (tempValida && temp > T_CRIT);
 
-  if (critico && !alarmeAnterior) {
+  if (candidatoCritico) {
+    if (leiturasCriticasConsecutivas < leiturasParaConfirmar)
+      leiturasCriticasConsecutivas++;
+    leiturasSemAlarmeConsecutivas = 0;
+  } else {
+    if (leiturasSemAlarmeConsecutivas < leiturasParaConfirmar)
+      leiturasSemAlarmeConsecutivas++;
+    leiturasCriticasConsecutivas = 0;
+  }
+
+  bool criticoConfirmado = alarmeActivo
+    ? leiturasSemAlarmeConsecutivas < leiturasParaConfirmar
+    : leiturasCriticasConsecutivas >= leiturasParaConfirmar;
+  alarmeActivo = criticoConfirmado;
+  if (!criticoConfirmado) alarmeSilenciado = false;
+  digitalWrite(PIN_LED_ALARM, (criticoConfirmado && !alarmeSilenciado) ? HIGH : LOW);
+
+  if (criticoConfirmado && !alarmeAnterior) {
     Serial.println("[ALARME] Limite crítico ultrapassado:");
     if (ph < PH_CRIT_L || ph > PH_CRIT_H)
       Serial.printf("         pH=%.2f fora do limite crítico [%.1f–%.1f]\n",
@@ -738,10 +758,10 @@ void verificarAlarmes(float ph, float ec, float temp) {
     if (temp > T_CRIT)
       Serial.printf("         Temp=%.1f°C acima do crítico (%.1f°C)\n",
                     temp, T_CRIT);
-  } else if (!critico && alarmeAnterior) {
+  } else if (!criticoConfirmado && alarmeAnterior) {
     Serial.println("[ALARME] Resolvido.");
   }
-  alarmeAnterior = critico;
+  alarmeAnterior = criticoConfirmado;
 }
 
 
