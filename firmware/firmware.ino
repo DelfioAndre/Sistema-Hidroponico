@@ -1074,6 +1074,7 @@ void executarComandoMQTT(String topico, String payload) {
   payload.toUpperCase();
 
   if (comando == "bomba_circulacao") {
+    payload.toUpperCase();
     bool ligar = (payload == "ON" || payload == "LIGAR" || payload == "TRUE" || payload == "1");
     definirBombaCirculacaoManual(ligar);
     Serial.printf("[BOMBA] Circulação %s — saída do relé %s.\n", ligar?"LIGAR":"DESLIGAR", ligar?"LOW/ACTIVA":"HIGH/DESACTIVADA");
@@ -1088,6 +1089,7 @@ void executarComandoMQTT(String topico, String payload) {
     publicarEstadoMQTT();
     publicarRespostaMQTT(alarmeSilenciado?"alarme:silenciado":"alarme:reactivado");
   } else if (comando == "dosagem_ph") {
+    payload.toUpperCase();
     float ph = valorPH;
     if (dosagemEmCurso || !isfinite(ph) || ph <= PH_CRIT_L || ph >= PH_CRIT_H) {
       Serial.println("[SEGURANCA] Dosagem pH bloqueada: dosagem em curso ou leitura inválida/crítica.");
@@ -1106,6 +1108,7 @@ void executarComandoMQTT(String topico, String payload) {
     Serial.println("[DOSAGEM pH] Pulso terminado; bombas desligadas.");
     publicarEstadoMQTT(); publicarRespostaMQTT("dosagem_ph:CONCLUIDA");
   } else if (comando == "dosagem_ec") {
+    payload.toUpperCase();
     float ec = valorEC, temp = valorTemp;
     if (dosagemEmCurso || !isfinite(ec) || ec <= EC_CRIT_L || ec >= EC_CRIT_H || temp >= T_CRIT || ec >= EC_MIN) {
       Serial.println("[SEGURANCA] Dosagem EC bloqueada: leitura inválida/crítica ou EC não está baixa.");

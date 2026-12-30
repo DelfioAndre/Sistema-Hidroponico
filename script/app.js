@@ -1238,6 +1238,11 @@ function publicarComandoMQTT(nome, valor, retain = false) {
     console.error('[MQTT] Comando não enviado:', nome, valor);
     return false;
   }
+  if (!esp32Online && nome !== 'config_operacao') {
+    alert('O ESP32 está offline. Ligue o dispositivo ou aguarde pela confirmação de ligação antes de enviar comandos.');
+    console.error('[MQTT] Comando não enviado porque o ESP32 está offline:', nome, valor);
+    return false;
+  }
   const topico = `${MQTT_BASE}/comando/${nome}`;
   mqttClient.publish(topico, String(valor), { qos: 1, retain }, err => {
     if (err) {
@@ -1536,6 +1541,7 @@ function atualizarEstadoConexao() {
   if (!badge || !txt) return;
   badge.className = esp32Online ? 'badge online' : 'badge offline';
   txt.textContent = esp32Online ? 'online' : 'offline';
+  syncOperacaoUI();
 }
 
 // ══════════════════════════════════════════════════════════════════
@@ -1636,12 +1642,16 @@ function syncOperacaoUI() {
   const bombaToggle = document.getElementById('op-bomba-circulacao');
   const botaoBomba = document.getElementById('btn-operacao-bomba');
   const textoBotaoBomba = document.getElementById('txt-operacao-bomba');
-  if (bombaToggle) bombaToggle.disabled = operacaoAnual.modo !== 'Manual';
+  const controlesRemotos = document.querySelectorAll('#sec-operacao-anual .op-buttons button, #op-dosagem-ph, #op-dosagem-ec');
+  controlesRemotos.forEach(controle => {
+    controle.disabled = !esp32Online || (controle === botaoBomba && operacaoAnual.modo !== 'Manual');
+  });
+  if (bombaToggle) bombaToggle.disabled = operacaoAnual.modo !== 'Manual' || !esp32Online;
   if (botaoBomba) {
     const bombaLigada = typeof estadoBombaESP32 === 'boolean'
       ? estadoBombaESP32
       : Boolean(operacaoAnual.bombaCirculacao);
-    botaoBomba.disabled = operacaoAnual.modo !== 'Manual';
+    botaoBomba.disabled = operacaoAnual.modo !== 'Manual' || !esp32Online;
     if (textoBotaoBomba) textoBotaoBomba.textContent = bombaLigada ? 'Desligar bomba' : 'Ligar bomba';
   }
   const status = operacaoAnual.modo === 'Manual'
@@ -1649,7 +1659,9 @@ function syncOperacaoUI() {
     : (bombaLigada ? 'Bomba ligada' : 'Bomba desligada');
   const badge = document.getElementById('op-status-pill');
   if (badge) {
-    badge.textContent = status;
+    badge.textContent = !esp32Online
+      ? 'ESP32 offline — operações remotas indisponíveis'
+      : status;
     badge.style.background = bombaLigada ? 'rgba(26,66,47,0.28)' : 'rgba(217,119,6,0.12)';
     badge.style.color = bombaLigada ? 'var(--green)' : 'var(--yellow)';
   }
@@ -1745,6 +1757,10 @@ function acionarBomba(tipo) {
   };
   const c = comandos[tipo];
   if (!c) return;
+  if (!esp32Online) {
+    alert('O ESP32 está offline. Não é possível executar operações remotas neste momento.');
+    return;
+  }
   if (tipo === 'bombaCirculacao' && operacaoAnual.modo !== 'Manual') {
     alert('A bomba é controlada pelos horários no modo automático. Mude para Manual para controlá-la directamente.');
     return;
