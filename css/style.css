@@ -55,7 +55,7 @@ body {
   background-color: var(--bg);
   background:
     linear-gradient(rgba(243, 235, 214, 0.22), rgba(26, 66, 47, 0.2)),
-    url('../images/wall1.jpeg') center / cover no-repeat fixed;
+    url('../images/wall3.jpeg') center / cover no-repeat fixed;
   background-attachment: scroll, fixed;
   color: var(--text);
   min-height: 100vh;
@@ -1148,6 +1148,12 @@ tbody td {
     overflow-x: clip;
   }
 
+  body {
+    background:
+      linear-gradient(rgba(243, 235, 214, 0.18), rgba(26, 66, 47, 0.18)),
+      url('../images/wall4.jpeg') center / cover no-repeat fixed;
+  }
+
   header {
     padding: 12px 14px;
     flex-wrap: wrap;
@@ -1284,7 +1290,7 @@ tbody td {
 @media (max-width: 600px) {
   body {
     min-height: 100vh;
-    height: 100vh;
+    height: auto;
   }
 
   header h1 {
@@ -1363,6 +1369,18 @@ tbody td {
   .op-buttons .btn {
     width: 100%;
     justify-content: center;
+  }
+
+  .op-card {
+    padding: 16px;
+  }
+
+  .toggle-row {
+    gap: 12px;
+  }
+
+  .op-form {
+    grid-template-columns: 1fr;
   }
 
 }

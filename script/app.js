@@ -48,6 +48,8 @@ let alarmeSilenciado = false;
 let pedidoSilenciarAlarme = false;
 let ultimoEstadoBomba = null;
 let estadoBombaESP32 = null;
+let pedidoBombaPendente = null;
+let pedidoEstacaoPendente = null;
 let smsTestInProgress = false;
 let intervaloLeituraSegundos = 10;
 let gsmStatusAtual = null;
@@ -1180,9 +1182,15 @@ function ligarMQTT() {
           syncOperacaoUI();
         }
         if (typeof a.estacao === 'string' && estacoesConfig[a.estacao]) {
-          operacaoAnual.estacao = a.estacao;
+          const estacaoConfirmada = !pedidoEstacaoPendente ||
+            pedidoEstacaoPendente.ate < Date.now() ||
+            a.estacao === pedidoEstacaoPendente.valor;
+          if (estacaoConfirmada) {
+            operacaoAnual.estacao = a.estacao;
+            pedidoEstacaoPendente = null;
+          }
           const seletorEstacao = document.getElementById('op-estacao');
-          if (seletorEstacao) seletorEstacao.value = a.estacao;
+          if (seletorEstacao && estacaoConfirmada) seletorEstacao.value = a.estacao;
         }
         if (typeof a.alarme === 'boolean') {
           sincronizarEstadoBotaoAlarme(
@@ -1192,11 +1200,17 @@ function ligarMQTT() {
         }
         const bomba = document.getElementById('op-bomba-circulacao');
         if (bomba && typeof a.bomba_circulacao === 'boolean') {
-          bomba.checked = a.bomba_circulacao;
-          estadoBombaESP32 = a.bomba_circulacao;
-          operacaoAnual.bombaCirculacao = a.bomba_circulacao;
+          const estadoConfirmado = !pedidoBombaPendente ||
+            pedidoBombaPendente.ate < Date.now() ||
+            (a.bomba_circulacao ? 'ON' : 'OFF') === pedidoBombaPendente.valor;
+          if (estadoConfirmado) {
+            bomba.checked = a.bomba_circulacao;
+            estadoBombaESP32 = a.bomba_circulacao;
+            operacaoAnual.bombaCirculacao = a.bomba_circulacao;
+            pedidoBombaPendente = null;
+          }
           const home = document.getElementById('home-bomba-estado');
-          if (home) home.textContent = a.bomba_circulacao ? 'Ligada' : 'Desligada';
+          if (home && estadoConfirmado) home.textContent = a.bomba_circulacao ? 'Ligada' : 'Desligada';
           syncOperacaoUI();
         }
         if (dbRef && firebaseConnected) dbRef.ref(FB_PATH + '/actuadores').set({...a, origem: 'mqtt', timestamp: firebase.database.ServerValue.TIMESTAMP}).catch(e => console.error('[Firebase] Estado MQTT não guardado:', e));
@@ -1212,8 +1226,10 @@ function ligarMQTT() {
     } else if (topic === `${MQTT_BASE}/estado/operacao`) {
       try {
         const operacao = JSON.parse(texto);
-        if (typeof operacao.estacao === 'string' && estacoesConfig[operacao.estacao]) {
+        if (typeof operacao.estacao === 'string' && estacoesConfig[operacao.estacao] &&
+            (!pedidoEstacaoPendente || pedidoEstacaoPendente.ate < Date.now() || operacao.estacao === pedidoEstacaoPendente.valor)) {
           operacaoAnual.estacao = operacao.estacao;
+          pedidoEstacaoPendente = null;
         }
         if (typeof operacao.modo_automatico === 'boolean') {
           operacaoAnual.modo = operacao.modo_automatico ? 'Automático' : 'Manual';
@@ -1235,6 +1251,7 @@ function ligarMQTT() {
         const ligado = respostaAlarme.endsWith(':on');
         estadoBombaESP32 = ligado;
         operacaoAnual.bombaCirculacao = ligado;
+        pedidoBombaPendente = null;
       }
       if (respostaAlarme === 'alarme:silenciado' && estadoBotaoAlarmeAtivo) {
         sincronizarEstadoBotaoAlarme(true, true);
@@ -1267,6 +1284,19 @@ function publicarComandoMQTT(nome, valor, retain = false) {
     return false;
   }
   const topico = `${MQTT_BASE}/comando/${nome}`;
+  if (nome === 'bomba_circulacao') {
+    pedidoBombaPendente = {
+      valor: String(valor).toUpperCase(),
+      ate: Date.now() + 8000
+    };
+  }
+  if (nome === 'config_operacao') {
+    const partes = String(valor).split(';');
+    pedidoEstacaoPendente = {
+      valor: partes[1] || operacaoAnual.estacao,
+      ate: Date.now() + 8000
+    };
+  }
   mqttClient.publish(topico, String(valor), { qos: 1, retain }, err => {
     if (err) {
       console.error('[MQTT] Falha no envio:', err);
@@ -1358,9 +1388,15 @@ function ligarFirebase(silencioso = false) {
               syncOperacaoUI();
             }
             if (typeof a.estacao === 'string' && estacoesConfig[a.estacao]) {
-              operacaoAnual.estacao = a.estacao;
+              const estacaoConfirmada = !pedidoEstacaoPendente ||
+                pedidoEstacaoPendente.ate < Date.now() ||
+                a.estacao === pedidoEstacaoPendente.valor;
+              if (estacaoConfirmada) {
+                operacaoAnual.estacao = a.estacao;
+                pedidoEstacaoPendente = null;
+              }
               const seletorEstacao = document.getElementById('op-estacao');
-              if (seletorEstacao) seletorEstacao.value = a.estacao;
+              if (seletorEstacao && estacaoConfirmada) seletorEstacao.value = a.estacao;
             }
             if (typeof a.alarme === 'boolean') {
               sincronizarEstadoBotaoAlarme(
@@ -1369,7 +1405,17 @@ function ligarFirebase(silencioso = false) {
               );
             }
             const bomba = document.getElementById('op-bomba-circulacao');
-            if (bomba && typeof a.bomba_circulacao === 'boolean') { bomba.checked = a.bomba_circulacao; estadoBombaESP32 = a.bomba_circulacao; operacaoAnual.bombaCirculacao = a.bomba_circulacao; }
+            if (bomba && typeof a.bomba_circulacao === 'boolean') {
+              const estadoConfirmado = !pedidoBombaPendente ||
+                pedidoBombaPendente.ate < Date.now() ||
+                (a.bomba_circulacao ? 'ON' : 'OFF') === pedidoBombaPendente.valor;
+              if (estadoConfirmado) {
+                bomba.checked = a.bomba_circulacao;
+                estadoBombaESP32 = a.bomba_circulacao;
+                operacaoAnual.bombaCirculacao = a.bomba_circulacao;
+                pedidoBombaPendente = null;
+              }
+            }
             const ph = document.getElementById('op-dosagem-ph');
             if (ph) ph.checked = Boolean(a.ph_down || a.ph_up);
             const ec = document.getElementById('op-dosagem-ec');
@@ -1386,7 +1432,6 @@ function ligarFirebase(silencioso = false) {
             if (configs && typeof configs === 'object') {
               Object.entries(configs).forEach(([nome, cfg]) => { if (estacoesConfig[nome] && cfg) Object.assign(estacoesConfig[nome], cfg); });
               try { localStorage.setItem('nft-estacoes-config', JSON.stringify(estacoesConfig)); } catch (_) {}
-              publicarConfiguracaoOperacaoMQTT();
               console.log('[Firebase] Perfis sazonais carregados.');
             }
           });
@@ -1396,7 +1441,6 @@ function ligarFirebase(silencioso = false) {
               Object.assign(operacaoAnual, plano);
               if (Array.isArray(plano.intervalos)) operacaoAnual.intervalos = plano.intervalos;
               syncOperacaoUI();
-              publicarConfiguracaoOperacaoMQTT();
               console.log('[Firebase] Plano anual carregado.');
             }
           });
@@ -1634,7 +1678,9 @@ function syncOperacaoUI() {
   const ids = { bombaCirculacao: 'op-bomba-circulacao', dosagemPH: 'op-dosagem-ph', dosagemEC: 'op-dosagem-ec' };
   Object.entries(ids).forEach(([key, id]) => {
     const el = document.getElementById(id);
-    if (el) el.checked = operacaoAnual[key];
+    if (el && !(key === 'bombaCirculacao' && pedidoBombaPendente && pedidoBombaPendente.ate > Date.now())) {
+      el.checked = operacaoAnual[key];
+    }
   });
   const estacao = document.getElementById('op-estacao');
   if (estacao) estacao.value = operacaoAnual.estacao;
@@ -1770,6 +1816,10 @@ function publicarConfiguracaoOperacaoMQTT() {
     setpoints.ec_min, setpoints.ec_max, setpoints.ec_crit_l, setpoints.ec_crit_h,
     setpoints.t_max, setpoints.t_crit, setpoints.t_dose_ph, setpoints.t_dose_ec
   ].join(',');
+  pedidoEstacaoPendente = {
+    valor: operacaoAnual.estacao,
+    ate: Date.now() + 8000
+  };
   publicarComandoMQTT(
     'config_operacao',
     `${modo};${operacaoAnual.estacao};${duracao};${horarios};${valoresSetpoints}`,
@@ -1863,6 +1913,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (key === 'bombaCirculacao') {
         const pedido = el.checked ? 'ON' : 'OFF';
         operacaoAnual.bombaCirculacao = el.checked;
+        pedidoBombaPendente = { valor: pedido, ate: Date.now() + 8000 };
         if (!publicarComandoMQTT('bomba_circulacao', pedido)) {
           el.checked = Boolean(estadoBombaESP32 ?? operacaoAnual.bombaCirculacao);
           operacaoAnual.bombaCirculacao = el.checked;
