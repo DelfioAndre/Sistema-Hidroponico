@@ -1209,6 +1209,17 @@ function ligarMQTT() {
           dbRef.ref(FB_PATH + '/actual').update({...d, origem: 'mqtt', timestamp: firebase.database.ServerValue.TIMESTAMP}).catch(e => console.error('[Firebase] Telemetria MQTT não guardada:', e));
         }
       } catch (e) { console.error('[MQTT] Telemetria inválida:', e); }
+    } else if (topic === `${MQTT_BASE}/estado/operacao`) {
+      try {
+        const operacao = JSON.parse(texto);
+        if (typeof operacao.estacao === 'string' && estacoesConfig[operacao.estacao]) {
+          operacaoAnual.estacao = operacao.estacao;
+        }
+        if (typeof operacao.modo_automatico === 'boolean') {
+          operacaoAnual.modo = operacao.modo_automatico ? 'Automático' : 'Manual';
+        }
+        syncOperacaoUI();
+      } catch (e) { console.error('[MQTT] Estado de operação inválido:', e); }
     } else if (topic === `${MQTT_BASE}/estado/gsm`) {
       try {
         const d = JSON.parse(texto);
@@ -1220,6 +1231,11 @@ function ligarMQTT() {
       } catch (e) { console.error('[MQTT] Estado GSM inválido:', e); }
     } else if (topic.startsWith(`${MQTT_BASE}/resposta/`)) {
       const respostaAlarme = texto.trim().toLowerCase();
+      if (respostaAlarme.startsWith('bomba_circulacao:')) {
+        const ligado = respostaAlarme.endsWith(':on');
+        estadoBombaESP32 = ligado;
+        operacaoAnual.bombaCirculacao = ligado;
+      }
       if (respostaAlarme === 'alarme:silenciado' && estadoBotaoAlarmeAtivo) {
         sincronizarEstadoBotaoAlarme(true, true);
       } else if (respostaAlarme === 'alarme:reactivado' && estadoBotaoAlarmeAtivo) {
@@ -1227,6 +1243,7 @@ function ligarMQTT() {
       }
       const pill = document.getElementById('op-status-pill');
       if (pill) pill.textContent = texto;
+      syncOperacaoUI();
       if (dbRef && firebaseConnected) dbRef.ref(FB_PATH + '/eventos/comandos').push({mensagem: texto, topico: topic, timestamp: firebase.database.ServerValue.TIMESTAMP}).catch(e => console.error('[Firebase] Não guardou evento MQTT:', e));
     }
   });
@@ -1234,13 +1251,19 @@ function ligarMQTT() {
 
 function publicarComandoMQTT(nome, valor, retain = false) {
   if (!mqttClient || !mqttConnected) {
-    alert('MQTT não está ligado. Verifique URL, credenciais e estado do broker.');
-    console.error('[MQTT] Comando não enviado:', nome, valor);
-    return false;
-  }
-  if (!esp32Online && nome !== 'config_operacao') {
-    alert('O ESP32 está offline. Ligue o dispositivo ou aguarde pela confirmação de ligação antes de enviar comandos.');
-    console.error('[MQTT] Comando não enviado porque o ESP32 está offline:', nome, valor);
+    if (dbRef && firebaseConnected) {
+      const firebaseValor = nome === 'bomba_circulacao'
+        ? String(valor).toUpperCase() === 'ON'
+        : nome === 'dosagem_ph' || nome === 'dosagem_ec'
+          ? true
+          : String(valor);
+      dbRef.ref(FB_PATH + '/comandos/' + nome).set(firebaseValor)
+        .then(() => console.log(`[Firebase] Comando enviado: ${nome} <= ${firebaseValor}`))
+        .catch(err => console.error('[Firebase] Falha ao enviar comando:', err));
+      return true;
+    }
+    alert('MQTT e Firebase não estão ligados. Não foi possível enviar o comando.');
+    console.error('[MQTT/Firebase] Comando não enviado:', nome, valor);
     return false;
   }
   const topico = `${MQTT_BASE}/comando/${nome}`;
@@ -1615,6 +1638,8 @@ function syncOperacaoUI() {
   });
   const estacao = document.getElementById('op-estacao');
   if (estacao) estacao.value = operacaoAnual.estacao;
+  const homeEstacao = document.getElementById('home-estacao-nome');
+  if (homeEstacao) homeEstacao.textContent = operacaoAnual.estacao || 'Primavera';
   const numInt = document.getElementById('op-num-intervalos');
   if (numInt) numInt.value = operacaoAnual.intervalos?.length || 3;
   renderOperacaoSlots();
@@ -1642,16 +1667,17 @@ function syncOperacaoUI() {
   const bombaToggle = document.getElementById('op-bomba-circulacao');
   const botaoBomba = document.getElementById('btn-operacao-bomba');
   const textoBotaoBomba = document.getElementById('txt-operacao-bomba');
+  const remotoDisponivel = mqttConnected || firebaseConnected;
   const controlesRemotos = document.querySelectorAll('#sec-operacao-anual .op-buttons button, #op-dosagem-ph, #op-dosagem-ec');
   controlesRemotos.forEach(controle => {
-    controle.disabled = !esp32Online || (controle === botaoBomba && operacaoAnual.modo !== 'Manual');
+    controle.disabled = !remotoDisponivel || (controle === botaoBomba && operacaoAnual.modo !== 'Manual');
   });
-  if (bombaToggle) bombaToggle.disabled = operacaoAnual.modo !== 'Manual' || !esp32Online;
+  if (bombaToggle) bombaToggle.disabled = operacaoAnual.modo !== 'Manual' || !remotoDisponivel;
   if (botaoBomba) {
     const bombaLigada = typeof estadoBombaESP32 === 'boolean'
       ? estadoBombaESP32
       : Boolean(operacaoAnual.bombaCirculacao);
-    botaoBomba.disabled = operacaoAnual.modo !== 'Manual' || !esp32Online;
+    botaoBomba.disabled = operacaoAnual.modo !== 'Manual' || !remotoDisponivel;
     if (textoBotaoBomba) textoBotaoBomba.textContent = bombaLigada ? 'Desligar bomba' : 'Ligar bomba';
   }
   const status = operacaoAnual.modo === 'Manual'
@@ -1659,9 +1685,11 @@ function syncOperacaoUI() {
     : (bombaLigada ? 'Bomba ligada' : 'Bomba desligada');
   const badge = document.getElementById('op-status-pill');
   if (badge) {
-    badge.textContent = !esp32Online
-      ? 'ESP32 offline — operações remotas indisponíveis'
-      : status;
+    badge.textContent = !remotoDisponivel
+      ? 'Sem ligação MQTT/Firebase — operações remotas indisponíveis'
+      : !esp32Online
+        ? 'Ligação ao servidor activa — aguarda confirmação do ESP32'
+        : status;
     badge.style.background = bombaLigada ? 'rgba(26,66,47,0.28)' : 'rgba(217,119,6,0.12)';
     badge.style.color = bombaLigada ? 'var(--green)' : 'var(--yellow)';
   }
@@ -1757,8 +1785,8 @@ function acionarBomba(tipo) {
   };
   const c = comandos[tipo];
   if (!c) return;
-  if (!esp32Online) {
-    alert('O ESP32 está offline. Não é possível executar operações remotas neste momento.');
+  if (!mqttConnected && (!dbRef || !firebaseConnected)) {
+    alert('Não há ligação MQTT nem Firebase. Não é possível executar operações remotas neste momento.');
     return;
   }
   if (tipo === 'bombaCirculacao' && operacaoAnual.modo !== 'Manual') {
@@ -1767,10 +1795,13 @@ function acionarBomba(tipo) {
   }
   if (tipo === 'bombaCirculacao') {
     c.valor = estadoBombaESP32 === true || (estadoBombaESP32 === null && operacaoAnual.bombaCirculacao) ? 'OFF' : 'ON';
+    operacaoAnual.bombaCirculacao = c.valor === 'ON';
+    estadoBombaESP32 = operacaoAnual.bombaCirculacao;
   }
   if (publicarComandoMQTT(c.nome, c.valor)) {
     if (dbRef && firebaseConnected) dbRef.ref(FB_PATH + '/eventos/comandos').push({comando:c.nome, valor:c.valor, timestamp:firebase.database.ServerValue.TIMESTAMP}).catch(e => console.error('[Firebase] Log de comando falhou:', e));
     console.log(`[MQTT] Pedido para ${c.label}:`, c.valor);
+    syncOperacaoUI();
   }
 }
 function aplicarPerfilEstacao(estacao) {
@@ -1831,8 +1862,10 @@ document.addEventListener('DOMContentLoaded', () => {
     if (el) el.addEventListener('change', () => {
       if (key === 'bombaCirculacao') {
         const pedido = el.checked ? 'ON' : 'OFF';
+        operacaoAnual.bombaCirculacao = el.checked;
         if (!publicarComandoMQTT('bomba_circulacao', pedido)) {
           el.checked = Boolean(estadoBombaESP32 ?? operacaoAnual.bombaCirculacao);
+          operacaoAnual.bombaCirculacao = el.checked;
           return;
         }
         if (dbRef && firebaseConnected) dbRef.ref(FB_PATH + '/eventos/comandos').push({comando:'bomba_circulacao', valor:pedido, timestamp:firebase.database.ServerValue.TIMESTAMP}).catch(console.error);

@@ -111,10 +111,10 @@ bool aplicarSetpointsOperacaoCSV(String valoresCSV);
 // ═══════════════════════════════════════════════════════════════════════════
 // PINOS GPIO — NÃO ALTERAR SEM VERIFICAR COMPATIBILIDADE
 // ═══════════════════════════════════════════════════════════════════════════
-#define PIN_PH          35   // ADC1_CH6 — Módulo pH-4502C (saída Po)
+#define PIN_PH          34   // ADC1_CH6 — Módulo pH-4502C (saída Po)
                              // ATENÇÃO: requer divisor 2×10kΩ (5V→2.5V)
-#define PIN_EC          34   // ADC1_CH7 — Sensor EC (saída analógica)
-#define PIN_TEMP         27   // OneWire  — Sensor DS18B20
+#define PIN_EC          35   // ADC1_CH7 — Sensor EC (saída analógica)
+#define PIN_TEMP         4    // OneWire  — Sensor DS18B20
 
 // Relés (activos em LOW — bomba liga quando GPIO = LOW)
 #define PIN_RELE_BOMBA  25   // Bomba de circulação NFT
@@ -246,6 +246,10 @@ void setup() {
   Serial.println("\n[SISTEMA] A iniciar monitorização NFT...");
 
   // ── 1. Configurar GPIO ──────────────────────────────────────────────────
+  analogReadResolution(12);
+  analogSetPinAttenuation(PIN_PH, ADC_11db);
+  analogSetPinAttenuation(PIN_EC, ADC_11db);
+
   // Relés: OUTPUT, iniciar em HIGH (relé aberto = bomba desligada)
   int relesPinos[] = {PIN_RELE_BOMBA, PIN_RELE_PH_DN,
                       PIN_RELE_PH_UP, PIN_RELE_EC_A, PIN_RELE_EC_B};
@@ -1010,6 +1014,11 @@ void publicarEstadoMQTT() {
     alarmeActivo?"true":"false", alarmeSilenciado?"true":"false",
     modoAutomatico?"true":"false", estacaoOperacao.c_str());
   mqttClient.publish(MQTT_BASE "/estado/actuadores", estado, true);
+  char estadoEstacao[96];
+  snprintf(estadoEstacao, sizeof(estadoEstacao),
+    "{\"estacao\":\"%s\",\"modo_automatico\":%s}",
+    estacaoOperacao.c_str(), modoAutomatico?"true":"false");
+  mqttClient.publish(MQTT_BASE "/estado/operacao", estadoEstacao, true);
   char sensores[180];
   snprintf(sensores, sizeof(sensores), "{\"ph\":%.2f,\"ec\":%.2f,\"temperatura\":%.2f,\"alarme\":%s}",
     valorPH, valorEC, valorTemp, alarmeActivo?"true":"false");
