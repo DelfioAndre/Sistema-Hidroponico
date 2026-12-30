@@ -1071,9 +1071,11 @@ function formatarDataRelatorioGSM(timestamp) {
 function actualizarRelatorioGSMUI() {
   const badge = document.getElementById('st-gsm');
   const resumo = document.getElementById('gsm-relatorio-atual');
+  const testeStatus = document.getElementById('gsm-test-status');
   if (!gsmStatusAtual) {
     if (badge) badge.textContent = 'Sem relatório do ESP32';
     if (resumo) resumo.textContent = 'Sem dados reais recebidos. Confirme que o ESP32 está ligado e usa o firmware com diagnóstico GSM.';
+    if (testeStatus) testeStatus.textContent = 'Sem diagnóstico GSM recebido.';
     return;
   }
 
@@ -1092,6 +1094,9 @@ function actualizarRelatorioGSMUI() {
       ? ` Último SMS: ${sms.estado}${sms.numero ? ` para ${sms.numero}` : ''}${sms.detalhe ? ` — ${sms.detalhe}` : ''}.`
       : ' Ainda não há envio de SMS registado.';
     resumo.textContent = `${desactualizado ? 'Sem actualização recente. ' : ''}Módulo: ${gsmStatusAtual.moduloRespondendo ? 'a responder' : 'sem resposta'}; SIM: ${gsmStatusAtual.simPronto ? 'pronto' : 'não pronto'}; rede: ${gsmStatusAtual.rede || 'desconhecida'}; sinal: ${sinal}. ${gsmStatusAtual.detalhe || ''}${ultimoSms} Última verificação: ${formatarDataRelatorioGSM(timestamp)}.`;
+  }
+  if (testeStatus && !smsTestInProgress) {
+    testeStatus.textContent = `${estado}: ${gsmStatusAtual.detalhe || 'sem detalhe adicional'}`;
   }
 }
 
@@ -1239,11 +1244,26 @@ function ligarMQTT() {
     } else if (topic === `${MQTT_BASE}/estado/gsm`) {
       try {
         const d = JSON.parse(texto);
-        const statusEl = document.getElementById('gsm-test-status');
-        if (statusEl) statusEl.textContent = d.status === 'sent' ? 'ESP32 submeteu o SMS ao módulo GSM; a entrega final depende da rede móvel.' : `Falha no teste GSM: ${d.message || d.status}`;
-        smsTestInProgress = false;
-        const smsButton = document.getElementById('btn-test-sms'); if (smsButton) smsButton.disabled = false;
-        if (dbRef && firebaseConnected) dbRef.ref(FB_PATH + '/gsm/test/status').set({...d, timestamp: firebase.database.ServerValue.TIMESTAMP}).catch(e => console.error(e));
+        if (d.estado || typeof d.moduloRespondendo === 'boolean') {
+          gsmStatusAtual = {
+            ...d,
+            timestamp: Number(d.timestamp) > 0 ? Number(d.timestamp) * 1000 : Date.now()
+          };
+          actualizarRelatorioGSMUI();
+        }
+        if (d.status) {
+          const statusEl = document.getElementById('gsm-test-status');
+          if (statusEl) statusEl.textContent = d.status === 'sent'
+            ? 'ESP32 submeteu o SMS ao módulo GSM; a entrega final depende da rede móvel.'
+            : `Falha no teste GSM: ${d.message || d.status}`;
+          smsTestInProgress = false;
+          const smsButton = document.getElementById('btn-test-sms');
+          if (smsButton) smsButton.disabled = false;
+        }
+        if (dbRef && firebaseConnected) {
+          const destino = d.status ? '/gsm/test/status' : '/gsm/status';
+          dbRef.ref(FB_PATH + destino).set({...d, timestamp: firebase.database.ServerValue.TIMESTAMP}).catch(e => console.error(e));
+        }
       } catch (e) { console.error('[MQTT] Estado GSM inválido:', e); }
     } else if (topic.startsWith(`${MQTT_BASE}/resposta/`)) {
       const respostaAlarme = texto.trim().toLowerCase();

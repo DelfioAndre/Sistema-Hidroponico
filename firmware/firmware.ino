@@ -57,6 +57,8 @@ void lcdMensagem(const char* linha1, String linha2);
 void enviarFirebase(float ph, float ec, float temp, bool alarme);
 void lerSetpointsFirebase();
 bool gsmPronto();
+void diagnosticarGSM();
+String executarComandoGSM(const String &comando, unsigned long esperaMs);
 void enviarSMS(float ph, float ec, float temp);
 void processarComandosFirebase(float ph, float ec, float temp);
 void publicarEstadoActuadores();
@@ -277,12 +279,7 @@ void setup() {
   // ── 4. Inicializar UART2 para GSM ───────────────────────────────────────
   gsmSerial.begin(9600, SERIAL_8N1, PIN_GSM_RX, PIN_GSM_TX);
   delay(1000);
-  // Verificar se o módulo GSM responde
-  gsmSerial.println("AT");
-  delay(500);
-  if (!gsmSerial.available()) {
-    Serial.println("[GSM] AVISO: Módulo GSM não respondeu. Verificar ligação.");
-  }
+  diagnosticarGSM();
 
   // ── 5. Ligar ao Wi-Fi ───────────────────────────────────────────────────
   lcdMensagem("A ligar WiFi...", WIFI_SSID);
@@ -875,6 +872,7 @@ void tarefaComunicacao(void *param) {
   TickType_t ultimoTick = xTaskGetTickCount();
   bool estadoWifiAnterior = wifiOK;
   bool estadoFirebaseAnterior = firebaseOK;
+  unsigned long ultimaDiagnosticoGSM = 0;
 
   while (true) {
 
@@ -925,6 +923,11 @@ void tarefaComunicacao(void *param) {
         lerSetpointsFirebase();
         lerConfiguracaoOperacaoFirebase();
       }
+    }
+
+    if (millis() - ultimaDiagnosticoGSM >= 60000) {
+      diagnosticarGSM();
+      ultimaDiagnosticoGSM = millis();
     }
 
     // Temperatura crítica também gera SMS mesmo com Wi-Fi disponível.
@@ -1384,9 +1387,71 @@ void enviarSMSTeste(String numero, String requestId) {
 
 // ── VERIFICAR SE O MÓDULO GSM ESTÁ PRONTO ────────────────────────────────────
 bool gsmPronto() {
-  gsmSerial.println("AT");
-  delay(500);
-  return gsmSerial.available() > 0;
+  String resposta = executarComandoGSM("AT", 700);
+  return resposta.indexOf("OK") >= 0;
+}
+
+String executarComandoGSM(const String &comando, unsigned long esperaMs) {
+  while (gsmSerial.available()) gsmSerial.read();
+  gsmSerial.println(comando);
+  unsigned long inicio = millis();
+  String resposta = "";
+  while (millis() - inicio < esperaMs) {
+    while (gsmSerial.available()) resposta += (char)gsmSerial.read();
+    delay(10);
+  }
+  return resposta;
+}
+
+void diagnosticarGSM() {
+  String at = executarComandoGSM("AT", 700);
+  bool moduloRespondendo = at.indexOf("OK") >= 0;
+  String cpin = executarComandoGSM("AT+CPIN?", 900);
+  bool simPronto = cpin.indexOf("READY") >= 0;
+  String csq = executarComandoGSM("AT+CSQ", 900);
+  int sinalRssi = -1;
+  int inicioCsq = csq.indexOf("+CSQ:");
+  if (inicioCsq >= 0) {
+    int virgula = csq.indexOf(',', inicioCsq);
+    if (virgula > inicioCsq) {
+      String rssiTexto = csq.substring(inicioCsq + 5, virgula);
+      rssiTexto.trim();
+      sinalRssi = rssiTexto.toInt();
+    }
+  }
+  int sinalDbm = (sinalRssi >= 0 && sinalRssi <= 31) ? (2 * sinalRssi - 113) : -999;
+  String creg = executarComandoGSM("AT+CREG?", 900);
+  bool redePronta = creg.indexOf(",1") >= 0 || creg.indexOf(",5") >= 0;
+  String rede = redePronta ? "registada" : "sem registo";
+  String estado = !moduloRespondendo ? "Módulo sem resposta" :
+                  !simPronto ? "SIM não pronta" :
+                  !redePronta ? "Sem rede móvel" : "Pronto";
+
+  Serial.printf("[GSM] %s | SIM=%s | Rede=%s | CSQ=%d\n",
+    estado.c_str(), simPronto ? "OK" : "NO", rede.c_str(), sinalRssi);
+
+  FirebaseJson status;
+  status.set("estado", estado);
+  status.set("moduloRespondendo", moduloRespondendo);
+  status.set("simPronto", simPronto);
+  status.set("rede", rede);
+  status.set("sinalRssi", sinalRssi);
+  status.set("sinalDbm", sinalDbm);
+  status.set("detalhe", String("AT=") + (moduloRespondendo ? "OK" : "SEM RESPOSTA") +
+    "; CPIN=" + (simPronto ? "READY" : "NAO_PRONTO") +
+    "; CREG=" + (redePronta ? "REGISTADA" : "NAO_REGISTADA"));
+  status.set("timestamp/.sv", "timestamp");
+
+  if (firebaseOK) Firebase.RTDB.setJSON(&fbData, FB_PATH"/gsm/status", &status);
+  if (mqttClient.connected()) {
+    String json = "{\"estado\":\"" + estado + "\",\"moduloRespondendo\":" +
+      String(moduloRespondendo ? "true" : "false") +
+      ",\"simPronto\":" + String(simPronto ? "true" : "false") +
+      ",\"rede\":\"" + rede + "\",\"sinalRssi\":" + String(sinalRssi) +
+      ",\"sinalDbm\":" + String(sinalDbm) +
+      ",\"timestamp\":" + String((uint32_t)time(nullptr)) + "}";
+    mqttClient.publish(MQTT_BASE "/estado/gsm", json.c_str(), true);
+  }
 }
 
 // ── ENVIAR SMS AO OPERADOR ────────────────────────────────────────────────────
